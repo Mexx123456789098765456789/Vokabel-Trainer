@@ -1,0 +1,355 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Vokabeln eingeben</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        body {
+            font-family: 'Inter', 'sans-serif';
+            background-color: #f3f4f6;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            min-height: 100vh;
+        }
+        .container {
+            max-width: 500px;
+            width: 100%;
+            padding: 1.5rem;
+            background-color: white;
+            border-radius: 1rem;
+            box-shadow: 0 10px 15px rgba(0, 0, 0, 0.1);
+            text-align: center;
+        }
+        .button {
+            @apply bg-indigo-600 text-white font-bold py-2 px-6 rounded-full shadow-lg transition-transform transform hover:scale-105;
+        }
+        .input, textarea {
+            @apply w-full px-4 py-2 border-2 border-gray-300 rounded-lg focus:outline-none focus:border-indigo-500;
+        }
+        .word-card {
+            @apply bg-gray-100 p-6 rounded-lg mb-4;
+        }
+    </style>
+</head>
+<body>
+
+    <div class="container">
+        <!-- Input Screen -->
+        <div id="inputScreen" class="screen">
+            <h1 class="text-3xl font-extrabold text-gray-800 mb-4">Vokabeln eingeben</h1>
+            <p class="text-gray-600 mb-4">Geben Sie Ihre Vokabelliste ein (ein Paar pro Zeile, z.B. **Haus - House**).</p>
+            <textarea id="vocabInput" rows="10" class="w-full input mb-4" placeholder="Hund - dog&#10;Katze - cat&#10;Baum - tree"></textarea>
+            
+            <!-- Quiz Direction Selection -->
+            <div class="mb-4 text-left">
+                <label for="quizDirection" class="block text-sm font-medium text-gray-700 mb-2">Abfragerichtung wählen:</label>
+                <select id="quizDirection" class="w-full input">
+                    <option value="de-en">Deutsch → Fremdsprache</option>
+                    <option value="en-de">Fremdsprache → Deutsch</option>
+                </select>
+            </div>
+
+            <button id="saveAndStartButton" class="button mb-4">Speichern & Quiz starten</button>
+            <button id="startSavedQuizButton" class="button bg-gray-500 hover:bg-gray-600 hidden">Gespeichertes Quiz starten</button>
+        </div>
+
+        <!-- Quiz Screen -->
+        <div id="quizScreen" class="screen hidden">
+            <h2 class="text-2xl font-bold text-gray-800 mb-4">Quiz</h2>
+            <div id="quizCard" class="word-card">
+                <p id="question" class="text-4xl font-extrabold text-indigo-700 mb-4">Loading...</p>
+                <p id="correctAnswer" class="text-xl font-medium text-gray-600 hidden">Richtige Antwort: </p>
+                <div id="quizButtons" class="mt-4">
+                    <button id="showAnswerButton" class="button mb-2">Antwort zeigen</button>
+                    <button id="knewItButton" class="button bg-green-600 hover:bg-green-700 hidden">Wusste ich</button>
+                    <button id="didntKnowButton" class="button bg-red-600 hover:bg-red-700 hidden">Wusste ich nicht</button>
+                </div>
+            </div>
+            <p id="progressDisplay" class="text-lg font-semibold text-gray-700">Fortschritt: 0/0</p>
+        </div>
+
+        <!-- Results Screen -->
+        <div id="resultsScreen" class="screen hidden">
+            <h2 class="text-2xl font-bold text-gray-800 mb-4">Ergebnisse</h2>
+            <p id="finalScore" class="text-3xl font-extrabold text-indigo-600 mb-6">Gut gemacht!</p>
+            <div id="attemptStats" class="text-lg text-left mt-4 mb-6"></div>
+            <button id="restartButton" class="button">Neues Quiz starten</button>
+        </div>
+
+        <!-- Loading Screen -->
+        <div id="loadingScreen" class="screen hidden">
+            <h2 class="text-2xl font-bold text-gray-800 mb-4">Laden...</h2>
+            <div class="loader-container flex justify-center items-center">
+                <div class="animate-spin rounded-full h-12 w-12 border-t-2 border-b-2 border-indigo-500"></div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Firebase SDK -->
+    <script type="module">
+        import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+        import { getAuth, signInAnonymously, signInWithCustomToken, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+        import { getFirestore, doc, setDoc, getDoc } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+
+        // Global environment variables
+        const appId = typeof __app_id !== 'undefined' ? __app_id : 'default-app-id';
+        const firebaseConfig = typeof __firebase_config !== 'undefined' ? JSON.parse(__firebase_config) : {};
+        const initialAuthToken = typeof __initial_auth_token !== 'undefined' ? __initial_auth_token : null;
+
+        // --- App State & UI Elements ---
+        let state = {
+            vocabulary: [],
+            currentQuizWords: [],
+            currentIndex: 0,
+            originalWordCount: 0,
+            correctCount: 0,
+            attemptStats: {
+                '1': 0,
+                '2': 0,
+                '3+': 0
+            },
+            quizDirection: 'de-en' // Default direction
+        };
+
+        const screens = {
+            inputScreen: document.getElementById('inputScreen'),
+            quizScreen: document.getElementById('quizScreen'),
+            resultsScreen: document.getElementById('resultsScreen'),
+            loadingScreen: document.getElementById('loadingScreen')
+        };
+
+        const elements = {
+            vocabInput: document.getElementById('vocabInput'),
+            saveAndStartButton: document.getElementById('saveAndStartButton'),
+            startSavedQuizButton: document.getElementById('startSavedQuizButton'),
+            quizDirection: document.getElementById('quizDirection'),
+            question: document.getElementById('question'),
+            correctAnswer: document.getElementById('correctAnswer'),
+            showAnswerButton: document.getElementById('showAnswerButton'),
+            knewItButton: document.getElementById('knewItButton'),
+            didntKnowButton: document.getElementById('didntKnowButton'),
+            progressDisplay: document.getElementById('progressDisplay'),
+            finalScore: document.getElementById('finalScore'),
+            attemptStats: document.getElementById('attemptStats'),
+            restartButton: document.getElementById('restartButton')
+        };
+        
+        let db;
+        let auth;
+        let userId = null;
+
+        // --- Core Functions ---
+        function showScreen(screenId) {
+            Object.values(screens).forEach(screen => screen.classList.add('hidden'));
+            screens[screenId].classList.remove('hidden');
+        }
+
+        async function initApp() {
+            showScreen('loadingScreen');
+            
+            try {
+                // Initialize Firebase
+                const app = initializeApp(firebaseConfig);
+                db = getFirestore(app);
+                auth = getAuth(app);
+                
+                // Sign in the user
+                onAuthStateChanged(auth, async (user) => {
+                    if (user) {
+                        userId = user.uid;
+                        console.log("Benutzer angemeldet:", userId);
+                        await loadVocabularyFromFirestore();
+                    } else {
+                        await signInAnonymously(auth);
+                    }
+                });
+
+            } catch (e) {
+                console.error("Fehler beim Initialisieren der App:", e);
+                showScreen('inputScreen');
+            }
+        }
+        
+        async function loadVocabularyFromFirestore() {
+            if (!userId) {
+                console.error("Benutzer-ID nicht verfügbar. Kann keine Vokabeln laden.");
+                showScreen('inputScreen');
+                return;
+            }
+            try {
+                const docRef = doc(db, `artifacts/${appId}/users/${userId}/vocab`, 'current_list');
+                const docSnap = await getDoc(docRef);
+                
+                if (docSnap.exists() && docSnap.data().list.length > 0) {
+                    state.vocabulary = docSnap.data().list;
+                    console.log("Vokabeln aus Firestore geladen:", state.vocabulary);
+                    elements.startSavedQuizButton.classList.remove('hidden');
+                    const vocabString = state.vocabulary.map(pair => `${pair.left} - ${pair.right}`).join('\n');
+                    elements.vocabInput.value = vocabString;
+                    showScreen('inputScreen');
+                } else {
+                    console.log("Keine Vokabelliste in Firestore gefunden.");
+                    elements.startSavedQuizButton.classList.add('hidden');
+                    showScreen('inputScreen');
+                }
+            } catch (e) {
+                console.error("Fehler beim Laden der Vokabeln aus Firestore:", e);
+                elements.startSavedQuizButton.classList.add('hidden');
+                showScreen('inputScreen');
+            }
+        }
+
+        async function saveVocabularyAndStartQuiz() {
+            const input = elements.vocabInput.value.trim();
+            if (input === '') {
+                return;
+            }
+
+            const lines = input.split('\n').filter(line => line.trim() !== '');
+            const vocabPairs = lines.map(line => {
+                const separatorIndex = line.indexOf('-');
+                if (separatorIndex !== -1) {
+                    const left = line.substring(0, separatorIndex).trim();
+                    const right = line.substring(separatorIndex + 1).trim();
+                    if (left && right) {
+                        return { left, right };
+                    }
+                }
+                return null;
+            }).filter(pair => pair !== null);
+            
+            if (vocabPairs.length > 0) {
+                state.vocabulary = vocabPairs;
+                await saveVocabularyToFirestore(state.vocabulary);
+                startQuiz();
+            } else {
+                showScreen('inputScreen');
+            }
+        }
+        
+        async function saveVocabularyToFirestore(vocab) {
+            if (!userId) {
+                console.error("Benutzer-ID nicht verfügbar. Daten können nicht gespeichert werden.");
+                return;
+            }
+            try {
+                const docRef = doc(db, `artifacts/${appId}/users/${userId}/vocab`, 'current_list');
+                await setDoc(docRef, { list: vocab, timestamp: new Date() });
+                console.log("Vokabeln in Firestore gespeichert!");
+            } catch (e) {
+                console.error("Fehler beim Speichern der Vokabeln in Firestore:", e);
+            }
+        }
+
+        // --- Quiz Logic ---
+        function shuffle(array) {
+            for (let i = array.length - 1; i > 0; i--) {
+                const j = Math.floor(Math.random() * (i + 1));
+                [array[i], array[j]] = [array[j], array[i]];
+            }
+        }
+
+        function startQuiz() {
+            if (state.vocabulary.length === 0) {
+                showScreen('inputScreen');
+                return;
+            }
+            state.quizDirection = elements.quizDirection.value;
+            state.currentQuizWords = state.vocabulary.map(v => ({ ...v, attempts: 1 }));
+            state.originalWordCount = state.vocabulary.length;
+            state.correctCount = 0;
+            state.attemptStats = { '1': 0, '2': 0, '3+': 0 };
+            shuffle(state.currentQuizWords);
+            state.currentIndex = 0;
+            showScreen('quizScreen');
+            updateQuizUI();
+        }
+
+        function updateQuizUI() {
+            if (state.currentQuizWords.length === 0) {
+                showResults();
+                return;
+            }
+            
+            if (state.currentIndex >= state.currentQuizWords.length) {
+                 state.currentIndex = 0;
+                 shuffle(state.currentQuizWords);
+            }
+
+            const currentWord = state.currentQuizWords[state.currentIndex];
+            
+            // Display question based on quiz direction
+            if (state.quizDirection === 'de-en') {
+                elements.question.textContent = currentWord.left;
+                elements.correctAnswer.textContent = `Richtige Antwort: ${currentWord.right}`;
+            } else { // 'en-de'
+                elements.question.textContent = currentWord.right;
+                elements.correctAnswer.textContent = `Richtige Antwort: ${currentWord.left}`;
+            }
+
+            elements.correctAnswer.classList.add('hidden');
+            elements.showAnswerButton.classList.remove('hidden');
+            elements.knewItButton.classList.add('hidden');
+            elements.didntKnowButton.classList.add('hidden');
+            elements.progressDisplay.textContent = `Fortschritt: ${state.correctCount}/${state.originalWordCount}`;
+        }
+        
+        function showResults() {
+            showScreen('resultsScreen');
+            elements.finalScore.textContent = 'Quiz beendet.';
+            elements.attemptStats.innerHTML = `
+                <p><strong>Vokabeln im 1. Versuch gewusst:</strong> ${state.attemptStats['1']}</p>
+                <p><strong>Vokabeln im 2. Versuch gewusst:</strong> ${state.attemptStats['2']}</p>
+                <p><strong>Vokabeln im 3. oder späteren Versuch gewusst:</strong> ${state.attemptStats['3+']}</p>
+            `;
+        }
+        
+        // --- Event Listeners ---
+        elements.saveAndStartButton.addEventListener('click', saveVocabularyAndStartQuiz);
+        elements.startSavedQuizButton.addEventListener('click', startQuiz);
+        elements.quizDirection.addEventListener('change', (event) => {
+            state.quizDirection = event.target.value;
+        });
+
+        elements.showAnswerButton.addEventListener('click', () => {
+            elements.correctAnswer.classList.remove('hidden');
+            elements.showAnswerButton.classList.add('hidden');
+            elements.knewItButton.classList.remove('hidden');
+            elements.didntKnowButton.classList.remove('hidden');
+        });
+
+        elements.knewItButton.addEventListener('click', () => {
+            const currentWord = state.currentQuizWords[state.currentIndex];
+            const attempts = currentWord.attempts;
+            if (attempts === 1) {
+                state.attemptStats['1']++;
+            } else if (attempts === 2) {
+                state.attemptStats['2']++;
+            } else {
+                state.attemptStats['3+']++;
+            }
+            state.correctCount++;
+            state.currentQuizWords.splice(state.currentIndex, 1);
+            updateQuizUI();
+        });
+
+        elements.didntKnowButton.addEventListener('click', () => {
+            const currentWord = state.currentQuizWords[state.currentIndex];
+            currentWord.attempts++;
+            state.currentQuizWords.splice(state.currentIndex, 1);
+            state.currentQuizWords.push(currentWord);
+            updateQuizUI();
+        });
+
+        elements.restartButton.addEventListener('click', () => {
+            showScreen('inputScreen');
+        });
+
+        // Start the application
+        window.onload = initApp;
+    </script>
+</body>
+</html>
